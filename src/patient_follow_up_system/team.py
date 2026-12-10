@@ -1,6 +1,7 @@
 """Doctors manage their own students and current permission settings."""
 
 from datetime import UTC, datetime
+import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,7 +23,7 @@ Doctor = Annotated[User, Depends(require_roles(UserRole.DOCTOR))]
 
 class StudentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    username: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,49}$")
+    username: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,49}$")
     display_name: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=8, max_length=128)
 
@@ -125,10 +126,19 @@ def students(db: DB, doctor: Doctor):
     ]
 
 
+def generated_student_username(db):
+    while True:
+        username = "stu_" + secrets.token_hex(8)
+        if db.scalar(select(User.id).where(User.username == username)) is None:
+            return username
+
+
 @router.post("/doctor/students", status_code=201)
 def create_student(request: StudentCreate, db: DB, doctor: Doctor):
+    username = request.username or generated_student_username(db)
     user = User(
-        **request.model_dump(exclude={"password"}),
+        **request.model_dump(exclude={"password", "username"}),
+        username=username,
         password_hash=hash_password(request.password),
         role=UserRole.STUDENT,
         mentor_doctor_id=doctor.id,

@@ -31,7 +31,7 @@
     $("studentForm").reset();$("studentConfirm").setCustomValidity("");dialogError("studentError");
     [["studentPassword","showPassword"],["studentConfirm","showConfirm"]].forEach(([input,id])=>{$(input).type="password";$(id).textContent="显示密码";$(id).setAttribute("aria-pressed","false");});
   }
-  function openStudent() {if(creatingStudent)return;resetStudent();openModal("studentDialog");$("studentUsername").focus();}
+  function openStudent() {if(creatingStudent)return;resetStudent();openModal("studentDialog");$("studentName").focus();}
   function currentPermission(studentId) {return grants.find(g=>g.student_id===studentId&&g.scope==="doctor"&&["active","scheduled"].includes(g.state));}
   function permissionNames(grant) {return [grant.can_view?"查看":null,grant.can_edit?"录入":null,grant.can_review?"审核":null].filter(Boolean).join("、")||"未开启权限";}
   function periodState() {const permanent=$("grantPermanent").checked;$("grantPeriod").disabled=permanent;["grantStart","grantEnd"].forEach(id=>{$(id).disabled=permanent;$(id).required=!permanent;});}
@@ -73,8 +73,8 @@
     if($("studentPassword").value!==$("studentConfirm").value){$("studentConfirm").setCustomValidity("两次输入的密码不一致。");$("studentConfirm").reportValidity();return;}
     creatingStudent=true;$("createStudentButton").disabled=true;$("newStudent").disabled=true;
     try {
-      await api("/doctor/students",{method:"POST",body:JSON.stringify({username:$("studentUsername").value,display_name:$("studentName").value,password:$("studentPassword").value})});
-      closeModal("studentDialog");resetStudent();message("学生账号已开通，可在列表中点击“设置权限”。");await load();
+      const created=await api("/doctor/students",{method:"POST",body:JSON.stringify({display_name:$("studentName").value,password:$("studentPassword").value})});
+      closeModal("studentDialog");resetStudent();message(`学生账号已开通：${created.username}。可在列表中查看账号并点击“设置权限”。`);await load();
     } catch(error) {$("studentDialog").open?dialogError("studentError",error.message):message(error.message,true);}
     finally {creatingStudent=false;$("createStudentButton").disabled=false;$("newStudent").disabled=false;}
   };

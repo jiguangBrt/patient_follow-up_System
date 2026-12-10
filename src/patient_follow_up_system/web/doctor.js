@@ -9,6 +9,7 @@ let doctorId = null;
 let selectionEpoch = 0;
 let currentInvitationId = null;
 let openNewPatientAfterView = false;
+let newPatientPurpose = "patients";
 const stateNames = {pending:"等待医生审核", approved:"已批准", rejected:"已驳回", buffered:"待医生确认", filed:"已归档"};
 function node(tag, text, className) { const el=document.createElement(tag); if(text!=null)el.textContent=text; if(className)el.className=className; return el; }
 function message(text,error=false) { $("message").textContent=text; $("message").className=`status ${error?"error":"success"}`; }
@@ -35,7 +36,7 @@ function activateDoctorView() {
   $("pageTitle").textContent=title;$("breadcrumb").textContent=`${group} / ${title}`;DoctorShell.activate(key);$("message").classList.add("hidden");
   if(description){$("placeholderTitle").textContent=title;$("placeholderDescription").textContent=description;}
   if(key==="intakes")loadIntakes();
-  if(key==="patients"&&openNewPatientAfterView){openNewPatientAfterView=false;$("showNewPatient").click();}
+  if(key==="patients"&&openNewPatientAfterView){openNewPatientAfterView=false;openNewPatientDialog("intake");}
 }
 function renderPatients() {
   const query=$("patientSearch").value.trim().toLowerCase();const items=doctorPatients.filter(p=>`${p.display_name} ${p.patient_code}`.toLowerCase().includes(query));
@@ -67,12 +68,18 @@ async function selectPatient(id) {
     const data=await api(`/patients/${id}/workspace`);if(epoch!==selectionEpoch||selectedPatientId!==id)return;
     patientPermissions=data.permissions||(isStudent?[]:["view","edit","review"]);
     const profile=data.profile;
-    $("patientMeta").textContent=profile?`${patient.patient_code} · ${profile.sex} · 生日 ${profile.date_of_birth} · 操作员 ${profile.operator_relationship}`:`${patient.patient_code} · 尚未提交基本信息`;
+    const formalProfile=data.patient_profile?.records[0]?.basic;
+    $("patientMeta").textContent=formalProfile?`${patient.patient_code} · ${formalProfile.sex} · 生日 ${formalProfile.date_of_birth} · ${formalProfile.phone||"手机号待补全"}`:profile?`${patient.patient_code} · ${profile.sex} · 生日 ${profile.date_of_birth} · 操作员 ${profile.operator_relationship}`:`${patient.patient_code} · 尚未提交基本信息`;
     pane.replaceChildren();
     const overview=node("div",null,"patient-overview");overview.append(node("span",profile?`建档状态：${stateNames[profile.status]||profile.status} · 须知版本 ${profile.notice_version||"未记录"}`:"患者扫码后可填写基本信息并补交病历。"));
     if(isStudent)overview.append(node("span",`我的权限：${patientPermissions.map(p=>({view:"查看",edit:"录入",review:"审核"})[p]).join("、")} · 到期或撤销后失效`));
     if(profile?.status==="pending"&&patientPermissions.includes("review"))overview.append(actionButton("审核建档申请",()=>{location.hash="intakes";},true));
     pane.append(overview);
+    if(data.patient_profile){
+      const profileModule=await PatientProfile.render({patientId:id,data:data.patient_profile,permissions:patientPermissions,api,onSaved:()=>loadPatients(id),onError:error=>message(error.message,true)});
+      if(epoch!==selectionEpoch||selectedPatientId!==id)return;
+      pane.append(profileModule);
+    }
     if(data.unfiled.length)pane.append(unfiledModule(data.unfiled));
     data.visits.forEach(visit=>pane.append(visitModule(visit)));
     if(!data.visits.length)pane.append(emptyState("暂无已归档就诊","病历识别后请核对就诊日期并确认归档，同一天的资料会自动合并展示。"));
@@ -125,7 +132,13 @@ async function reviewIntake(submission,action) {
 async function loadIntakes() {
   try {
     const items=await api("/intake-submissions");$("intakes").replaceChildren(...items.map(submission=>{
-      const item=node("article",null,"patient-card-wide");item.append(detailLine("患者姓名",submission.display_name),detailLine("基本信息",`${submission.sex} · ${submission.date_of_birth} · ${submission.operator_relationship}`),detailLine("状态",stateNames[submission.status]||submission.status),detailLine("资料",submission.has_document?"原件已保存，待识别核对":"仅提交基本信息，未上传病历"));
+      const item=node("article",null,"patient-card-wide");item.append(detailLine("患者姓名",submission.display_name),detailLine("基本信息",`${submission.sex} · ${submission.date_of_birth} · ${submission.phone||"手机号待补全"} · ${submission.operator_relationship}`),detailLine("状态",stateNames[submission.status]||submission.status),detailLine("资料",submission.has_document?"原件已保存，待识别核对":"仅提交基本信息，未上传病历"));
+      if(submission.status==="pending"){
+        if(submission.profile_changes?.length){
+          const changes=submission.profile_changes.map(change=>`${change.label}：${change.before??"未说明"} → ${change.after??"未说明"}`).join("；");
+          item.append(detailLine("患者修改（需核对）",changes));
+        }else item.append(detailLine("档案处理",submission.has_existing_profile?"与现有正式档案一致，批准仅完成审核，不新增版本":"批准后将创建首个正式档案版本"));
+      }
       const bar=node("div",null,"intake-action-bar");
       if(submission.has_document){const actions=node("div",null,"intake-document-actions");actions.append(actionButton("查看原始资料",()=>openOriginal("intake",submission.id),true));if(!isStudent||submission.permissions?.includes("edit"))actions.append(actionButton("识别并逐字段审核",()=>{location.href=AppPaths.url(`/clinical?source=intake&id=${submission.id}`);},true));bar.append(actions);}
       if(submission.status==="pending"&&(!isStudent||submission.permissions?.includes("review"))){const actions=node("div",null,"intake-review-actions");const reject=actionButton("驳回",()=>reviewIntake(submission,"reject"));reject.className="danger";actions.append(actionButton("批准",()=>reviewIntake(submission,"approve")),reject);bar.append(actions);}
@@ -136,12 +149,19 @@ async function loadIntakes() {
 async function loadCurrentNotice() {const notice=await api("/doctor/patient-notices/current");$("doctorNoticeSummary").textContent=`${notice.title} · 版本 ${notice.version}`;$("doctorNoticeContent").textContent=notice.content;}
 $("newPatientForm").onsubmit=async event=>{
   event.preventDefault();const button=event.target.querySelector('button[type="submit"]');button.disabled=true;
-  try {const patient=await api("/patients",{method:"POST",body:JSON.stringify({display_name:$("patientName").value.trim()})});event.target.reset();closeModal("newPatientCard");await loadPatients(patient.id);message("患者已保存，可从档案顶部打开建档二维码。");}
+  try {const patient=await api("/patients",{method:"POST",body:JSON.stringify({display_name:$("patientName").value.trim()})});event.target.reset();closeModal("newPatientCard");await loadPatients(patient.id);if(newPatientPurpose==="intake")await createInvite();message(newPatientPurpose==="intake"?"待完善档案已创建，专属码已打开；患者提交的信息需审核后才会写入正式档案。":"待完善档案已创建，可继续录入或从档案顶部打开专属码。");}
   catch(error){$("newPatientError").textContent=error.message;$("newPatientError").classList.remove("hidden");}finally{button.disabled=false;}
 };
-$("showNewPatient").onclick=()=>{$("newPatientError").classList.add("hidden");showModal("newPatientCard");$("patientName").focus();};
+function openNewPatientDialog(purpose){
+  newPatientPurpose=purpose;$("newPatientError").classList.add("hidden");
+  $("newPatientTitle").textContent=purpose==="intake"?"创建待完善档案并生成专属码":"新增患者";
+  $("newPatientHelp").textContent=purpose==="intake"?"此时仅建立待完善档案，不代表正式资料已完整。患者扫码会预填已有信息，修改需医生审核后才会生成新版本。":"先创建待完善档案，再由医生录入或通过专属码让患者补录。";
+  showModal("newPatientCard");$("patientName").focus();
+}
+$("showNewPatient").onclick=()=>openNewPatientDialog("patients");
+$("unknownPatientName").onclick=()=>{$("patientName").value=PatientProfile.unknownName();};
 $("cancelNewPatient").onclick=()=>closeModal("newPatientCard");
-$("createIntakeLink").onclick=()=>{openNewPatientAfterView=true;if(location.hash==="#patients")activateDoctorView();else location.hash="patients";};
+$("createIntakeLink").onclick=()=>{if(location.hash==="#patients")openNewPatientDialog("intake");else{openNewPatientAfterView=true;location.hash="patients";}};
 $("refreshIntakes").onclick=loadIntakes;$("patientSearch").oninput=renderPatients;
 $("showPatientQr").onclick=createInvite;$("refreshPatient").onclick=()=>loadPatients().catch(error=>message(error.message,true));
 $("printInvite").onclick=()=>window.print();$("closeInvite").onclick=()=>closeModal("inviteCard");

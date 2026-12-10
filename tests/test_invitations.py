@@ -192,6 +192,7 @@ def test_patient_qr_reprints_repeats_locks_name_and_revokes(
         display_name=ids["patient"].display_name,
         sex="女",
         date_of_birth="1973-01-02",
+        phone="13800000001",
         operator_relationship="本人",
         notice_version_id=ids["notice"].id,
         consent_given=True,
@@ -277,7 +278,7 @@ def named_intake_payload(ids, qr, key="phone-first-submission-key-123"):
     return dict(
         intake_token=qr["intake_token"], submission_key=key,
         display_name=ids["patient"].display_name, sex="女", date_of_birth="1980-01-01",
-        operator_relationship="本人", notice_version_id=ids["notice"].id, consent_given=True,
+        phone="13800000001", operator_relationship="本人", notice_version_id=ids["notice"].id, consent_given=True,
     )
 
 
@@ -359,6 +360,7 @@ def test_generic_intake_accepts_no_file_but_rejects_partial_or_invalid_files(
         display_name="虚构患者",
         sex="男",
         date_of_birth="1980-01-01",
+        phone="13800000001",
         operator_relationship="家属协助",
         notice_version_id=ids["notice"].id,
         consent_given=True,
@@ -692,6 +694,7 @@ def test_generic_intake_requires_doctor_review_before_patient_creation(invitatio
             "display_name": "虚构待审核患者",
             "sex": "未说明",
             "date_of_birth": "1950-01-01",
+            "phone": "13800000001",
             "operator_relationship": "家属协助",
             "notice_version_id": identities["notice"].id,
             "consent_given": True,
@@ -758,6 +761,7 @@ def test_current_notice_is_server_selected_and_new_version_requires_reconsent(in
         "display_name": "虚构待审核患者乙",
         "sex": "未说明",
         "date_of_birth": "1955-02-02",
+        "phone": "13800000001",
         "operator_relationship": "本人",
         "notice_version_id": identities["notice"].id,
         "consent_given": True,

@@ -514,7 +514,7 @@ def test_patient_and_intake_originals_import_and_review_share_same_scope(
             submission_digest="1" * 64,
             display_name="虚构甲",
             sex="女",
-            date_of_birth=datetime(2000, 1, 1).date(),
+            date_of_birth="2000-01-01",
             operator_relationship="本人",
             notice_version="1.0",
             document_name="fictional.png",
@@ -866,3 +866,23 @@ def test_parallel_settings_updates_leave_one_configuration(team):
             )
         )
         assert len(records) == 1
+
+
+def test_student_username_is_generated_when_omitted(team):
+    client, _, _, doctor, _, _ = team
+    created = []
+    for index in range(2):
+        response = client.post(
+            "/doctor/students",
+            headers=doctor,
+            json={"display_name": f"虚构自动账号学生{index}", "password": PASSWORD},
+        )
+        assert response.status_code == 201, response.text
+        username = response.json()["username"]
+        assert username.startswith("stu_") and len(username) == 20
+        int(username.removeprefix("stu_"), 16)
+        created.append(username)
+        assert auth(client, username)
+    assert len(set(created)) == 2
+    listed_usernames = {item["username"] for item in client.get("/doctor/students", headers=doctor).json()}
+    assert set(created).issubset(listed_usernames)

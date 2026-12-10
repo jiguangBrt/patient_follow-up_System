@@ -41,7 +41,7 @@ async function check(allowSupplement = false) {
     $("displayName").value=data.locked_name||"";
     if(data.locked_name) status(`${data.locked_name}的专属建档页，姓名由医生设定。`);
     else status("请先阅读当前患者须知。");
-    if(data.profile) {$("sex").value=data.profile.sex;$("dateOfBirth").value=data.profile.date_of_birth;$("relationship").value=data.profile.operator_relationship;status("基本信息已保存，可核对后补交病历。");}
+    if(data.profile) {$("displayName").value=data.locked_name||data.profile.display_name||$("displayName").value;$("sex").value=data.profile.sex;$("dateOfBirth").value=data.profile.date_of_birth;$("phone").value=data.profile.phone||"";$("relationship").value=data.profile.operator_relationship;status("已带入现有信息，请核对或修改后提交，医生审核时会看到修改内容。");}
     if(data.submission_status==="pending" || (data.submission_status==="approved" && !allowSupplement)) {
       showReviewStatus(data.submission_status,data.submitted_at,data.profile?.has_document);return;
     }
@@ -62,7 +62,7 @@ async function check(allowSupplement = false) {
 $("intakeForm").onsubmit=async event=>{
   event.preventDefault();if(submitting)return;submitting=true;$("submitButton").disabled=true;
   try {
-    const body={intake_token:intakeToken,submission_key:submissionKey,display_name:$("displayName").value.trim(),sex:$("sex").value,date_of_birth:$("dateOfBirth").value,operator_relationship:$("relationship").value,notice_version_id:currentNotice.id,consent_given:$("consent").checked};
+    const body={intake_token:intakeToken,submission_key:submissionKey,display_name:$("displayName").value.trim(),sex:$("sex").value,date_of_birth:$("dateOfBirth").value.trim(),phone:$("phone").value.trim(),operator_relationship:$("relationship").value,notice_version_id:currentNotice.id,consent_given:$("consent").checked};
     const file=$("document").files[0];
     if(file){
       if(file.size>8*1024*1024) throw new Error("资料不能超过 8 MB，也可以先不上传。");

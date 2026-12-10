@@ -4,6 +4,7 @@ import vm from "node:vm";
 import test from "node:test";
 
 const source=readFileSync(new URL("../src/patient_follow_up_system/web/team.js",import.meta.url),"utf8");
+const styles=readFileSync(new URL("../src/patient_follow_up_system/web/team.css",import.meta.url),"utf8");
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 class Element {
   constructor(){this.children=[];this.value="";this.checked=false;this.type="password";this.attributes={};this.className="hidden";this.open=false;this.dataset={};this.classList={toggle:(name,on)=>{const names=new Set(this.className.split(" ").filter(Boolean));if(on??!names.has(name))names.add(name);else names.delete(name);this.className=[...names].join(" ");},remove:name=>this.classList.toggle(name,false),add:name=>this.classList.toggle(name,true),contains:name=>this.className.split(" ").includes(name)};}
@@ -23,18 +24,19 @@ async function setup(role="doctor"){
   $("studentForm").reset=()=>["studentUsername","studentName","studentPassword","studentConfirm"].forEach(id=>{$(id).value="";});
   $("grantForm").reset=()=>{["grantStudent","grantNote","grantStart","grantEnd"].forEach(id=>{$(id).value="";});$("grantView").checked=true;$("grantPermanent").checked=false;$("grantEdit").checked=false;$("grantReview").checked=false;};
   const responses={"/auth/me":{role,display_name:"虚构医生"},"/doctor/students":[{id:8,username:"fixture",display_name:"虚构学生",is_active:true}],"/doctor/student-permissions":[]};
-  const sandbox={document:{getElementById:$,createElement:()=>new Element(),querySelectorAll:()=>[]},AppSession:{staffRole:()=>role,require:()=>"fixture-token",logout(){}},DoctorShell:{setUser(){}},Intl,Date,Option:function(text,value){this.textContent=text;this.value=value;},AppPaths:{fetch:async(path,options={})=>{calls.push({path,...options,body:options.body?JSON.parse(options.body):undefined});return {ok:true,json:async()=>responses[path]??{}};}}};
+  const sandbox={document:{getElementById:$,createElement:()=>new Element(),querySelectorAll:()=>[]},AppSession:{staffRole:()=>role,require:()=>"fixture-token",logout(){}},DoctorShell:{setUser(){}},Intl,Date,Option:function(text,value){this.textContent=text;this.value=value;},AppPaths:{fetch:async(path,options={})=>{calls.push({path,...options,body:options.body?JSON.parse(options.body):undefined});return {ok:true,json:async()=>options.method==="POST"&&path==="/doctor/students"?{id:9,username:"stu_generated",display_name:"虚构学生",is_active:true}:responses[path]??{}};}}};
   vm.createContext(sandbox);vm.runInContext(source,sandbox);await settle();await settle();return {$,calls,responses};
 }
 
 test("doctor cannot submit mismatched student passwords and successful creation clears them",async()=>{
-  const {$,calls}=await setup();$("newStudent").onclick();$("studentUsername").value="fictional_student";$("studentName").value="虚构学生";$("studentPassword").value="Fixture-123456";$("studentConfirm").value="different";
+  const {$,calls}=await setup();$("newStudent").onclick();$("studentName").value="虚构学生";$("studentPassword").value="Fixture-123456";$("studentConfirm").value="different";
   await $("studentForm").onsubmit({preventDefault(){},target:$("studentForm")});
   assert.ok($("studentConfirm").reported);assert.ok(!calls.some(c=>c.method==="POST"));
   $("studentConfirm").value="Fixture-123456";await $("showPassword").onclick();
   await $("studentForm").onsubmit({preventDefault(){},target:$("studentForm")});
   const request=calls.find(c=>c.method==="POST");assert.equal(request.path,"/doctor/students");
-  assert.deepEqual(request.body,{username:"fictional_student",display_name:"虚构学生",password:"Fixture-123456"});
+  assert.deepEqual(request.body,{display_name:"虚构学生",password:"Fixture-123456"});
+  assert.match($("message").textContent,/stu_generated/);
   assert.equal($("studentPassword").value,"");assert.equal($("studentConfirm").value,"");assert.equal($("studentPassword").type,"password");assert.equal($("showPassword").attributes["aria-pressed"],"false");assert.equal($("studentDialog").open,false);
 });
 
@@ -60,7 +62,7 @@ test("page starts with a student list and opens forms only through dialogs",asyn
   assert.equal($("students").children.length,1);
   for(const id of ["studentDialog","grantDialog"])assert.equal($(id).open,false);
   assert.equal($("message").className,"hidden");
-  $("newStudent").onclick();assert.equal($("studentDialog").open,true);assert.ok($("studentUsername").focused);
+  $("newStudent").onclick();assert.equal($("studentDialog").open,true);assert.ok($("studentName").focused);
   $("studentPassword").value="Unsaved-password";$("showPassword").onclick();$("studentDialog").close();
   assert.equal($("studentPassword").value,"");assert.equal($("studentPassword").type,"password");
   const assign=$("students").children[0].children[5].children[0].children[0];await assign.onclick();
@@ -105,4 +107,21 @@ test("same-day date interval includes the entire selected end day",async()=>{
   $("grantStart").value="2030-02-03";$("grantEnd").value="2030-02-03";
   await $("grantForm").onsubmit({preventDefault(){}});
   const request=calls.find(c=>c.method==="POST");assert.equal(request.body.starts_at,new Date("2030-02-03T00:00:00").toISOString());assert.equal(request.body.ends_at,new Date("2030-02-04T00:00:00").toISOString());
+});
+
+
+test("password visibility controls remain usable repeatedly and across blur",async()=>{
+  const {$}=await setup();$("newStudent").onclick();
+  for(const [input,button] of [["studentPassword","showPassword"],["studentConfirm","showConfirm"]]){
+    $(input).value="Fixture-password";
+    await $(button).onclick();
+    assert.equal($(input).type,"text");assert.equal($(button).textContent,"隐藏密码");assert.equal($(button).attributes["aria-pressed"],"true");
+    $(input).onblur?.();
+    assert.equal($(input).type,"text");assert.equal($(button).textContent,"隐藏密码");
+    await $(button).onclick();
+    assert.equal($(input).type,"password");assert.equal($(button).textContent,"显示密码");
+    await $(button).onclick();
+    assert.equal($(input).type,"text");assert.equal($(button).textContent,"隐藏密码");
+  }
+  assert.match(styles,/::-ms-reveal/);
 });
