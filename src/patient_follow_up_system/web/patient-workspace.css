@@ -48,4 +48,21 @@ body.patients-view { overflow:hidden; }
 .doctor-app .doctor-modal .form-grid input { min-width:0; }
 @media(max-width:1150px) { #patientsCard:not(.hidden) {grid-template-columns:200px minmax(0,1fr);} .patient-detail-header {padding:22px;} #patientDetailScroll {padding:22px;} .patient-detail-header {flex-wrap:wrap;} }
 @media(max-width:850px) { #patientsCard:not(.hidden) {grid-template-columns:165px minmax(0,1fr);} .directory-header {padding:22px 12px 14px;} .patient-detail-header .row {justify-content:flex-start;} .record-fields {grid-template-columns:90px minmax(0,1fr);} }
+.profile-record-tools { margin-bottom:12px; }
+.profile-record-tools select { max-width:100%; }
+.profile-form { display:flex; flex-direction:column; gap:18px; }
+.profile-section { display:contents; }
+.profile-section h3 { margin:8px 0 0; padding-bottom:8px; border-bottom:1px solid #edf1f4; font-size:15px; }
+.profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 18px; }
+.profile-grid > label,.profile-form > label { display:flex; min-width:0; flex-direction:column; gap:6px; color:#526d7d; font-size:13px; }
+.profile-grid input,.profile-grid select,.profile-form > label input,.profile-form > label select,.profile-record-tools select { width:100%; min-width:0; box-sizing:border-box; }
+.profile-grid output { min-height:42px; box-sizing:border-box; padding:10px 12px; border:1px solid #dfe7ec; border-radius:6px; background:#f5f8f9; color:#334f60; }
+.profile-grid .full-row,.profile-form .full-row { grid-column:1/-1; }
+.profile-unknown-button { align-self:end; min-height:42px; }
+.profile-diet { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:0; padding:14px; border:1px solid #e1e8ec; border-radius:8px; }
+.profile-diet legend { padding:0 6px; color:#526d7d; font-size:13px; }
+.profile-diet .profile-check { display:flex; align-items:center; gap:7px; color:#395365; font-size:13px; }
+.profile-diet input { width:auto; min-width:auto; }
+.profile-warning { padding:10px 12px; border-radius:6px; background:#fff4dc; color:#795d20; }
+@media(max-width:650px) { .profile-grid {grid-template-columns:minmax(0,1fr);} .profile-diet {grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media print { body > * {display:none !important;} #inviteCard {display:block !important; position:static; margin:0 auto; border:0; box-shadow:none; width:auto; max-height:none; text-align:center; overflow:visible;} #inviteCard::backdrop {display:none;} #inviteCard .no-print {display:none !important;} #qr svg {width:65mm;height:65mm;margin-inline:auto;} }

@@ -4,7 +4,7 @@ from datetime import UTC
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from patient_follow_up_system.models import (
     User,
     UserRole,
 )
+from patient_follow_up_system.patient_profile import profile_payload
 from patient_follow_up_system.permissions import patient_permissions, require_patient
 from patient_follow_up_system.visit_dates import suggest_visit_date
 
@@ -30,9 +31,11 @@ router = APIRouter()
 @router.get("/patients/{patient_id}/workspace")
 def patient_workspace(
     patient_id: int,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
     doctor: Annotated[User, Depends(require_roles(UserRole.DOCTOR, UserRole.STUDENT))],
 ):
+    response.headers["Cache-Control"] = "no-store"
     patient = require_patient(db, patient_id, doctor)
     owner_id = patient.responsible_doctor_id
     submissions = list(
@@ -139,9 +142,11 @@ def patient_workspace(
     latest = submissions[0] if submissions else None
     return {
         "permissions": patient_permissions(db, patient_id, doctor),
+        "patient_profile": profile_payload(db, patient),
         "profile": {
             "sex": latest.sex,
             "date_of_birth": latest.date_of_birth,
+            "phone": latest.phone,
             "operator_relationship": latest.operator_relationship,
             "status": latest.status,
             "notice_version": latest.notice_version,

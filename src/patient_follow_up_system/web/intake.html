@@ -18,7 +18,8 @@
       <p id="formHelp" class="plain-help">请填写基本信息。病历可以现在上传，审核期间请勿重复提交；审核通过后可以再次扫码补交病历。</p>
       <label for="displayName">患者姓名</label><input id="displayName" required maxlength="100" placeholder="例如 虚构患者丙">
       <label for="sex">性别</label><select id="sex"><option>男</option><option>女</option><option>未说明</option></select>
-      <label for="dateOfBirth">出生日期</label><input id="dateOfBirth" type="date" required>
+      <label for="dateOfBirth">出生日期（年月或年月日）</label><input id="dateOfBirth" required pattern="\d{4}-\d{2}(-\d{2})?" placeholder="例如 1980-05 或 1980-05-16">
+      <label for="phone">手机号</label><input id="phone" type="tel" required maxlength="30" autocomplete="tel">
       <label for="relationship">操作员</label><select id="relationship"><option>本人</option><option>家属协助</option></select>
       <label id="documentLabel" for="document">纸质病历或报告（选填）</label><input id="document" type="file" accept="image/jpeg,image/png,application/pdf">
       <img id="preview" class="document-preview hidden" alt="待提交资料预览">
@@ -27,5 +28,5 @@
     </form>
     <div id="done" class="completion hidden"><div class="completion-mark">✓</div><h3 id="completionTitle">信息已提交</h3><p id="consentReceipt"></p><p id="completionDescription">等待医生审核，请勿重复提交。审核通过后可以再次扫码补交病历。</p><button id="submitMore" class="hidden" type="button">补交病历</button></div>
     <aside class="care-note"><strong>请注意</strong><p>本页面不是正式医疗身份认证，也不提供诊断、处方或急救服务。</p></aside>
-  </section></main><script src="/static/intake.js?v=20261022-intake-3"></script>
+  </section></main><script src="/static/intake.js?v=20261210-profile-2"></script>
 </body></html>

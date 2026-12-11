@@ -52,6 +52,14 @@ from patient_follow_up_system.models import (
     User,
     UserRole,
 )
+from patient_follow_up_system.patient_profile import (
+    append_intake_profile,
+    intake_profile_changes,
+    is_unknown_patient_name,
+    latest_profile_record,
+    router as patient_profile_router,
+    validate_birth_date,
+)
 from patient_follow_up_system.patient_workspace import (
     router as patient_workspace_router,
 )
@@ -77,6 +85,7 @@ app.mount("/static", StaticFiles(directory=web_root), name="static")
 app.include_router(accounts_router)
 app.include_router(team_router)
 app.include_router(patient_workspace_router)
+app.include_router(patient_profile_router)
 app.include_router(clinical_router)
 app.include_router(onboarding_router)
 
@@ -235,8 +244,22 @@ class IntakeSubmissionRequest(IntakeTokenRequest):
     submission_key: str = Field(min_length=20, max_length=128)
     display_name: str = Field(min_length=1, max_length=100)
     sex: str = Field(pattern=r"^(男|女|未说明)$")
-    date_of_birth: date
+    date_of_birth: str = Field(min_length=7, max_length=10)
+    phone: str = Field(min_length=1, max_length=30)
     operator_relationship: str = Field(pattern=r"^(本人|家属协助)$")
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def valid_birth_date(cls, value):
+        return validate_birth_date(value)
+
+    @field_validator("display_name", "phone")
+    @classmethod
+    def nonblank_intake_text(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("姓名和手机号不能为空")
+        return value
     notice_version_id: int = Field(ge=1)
     consent_given: bool
     document_name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -252,7 +275,8 @@ class IntakeSubmissionResponse(BaseModel):
     id: int
     display_name: str
     sex: str
-    date_of_birth: date
+    date_of_birth: str
+    phone: str | None
     operator_relationship: str
     status: str
     created_at: datetime
@@ -263,6 +287,8 @@ class IntakeSubmissionResponse(BaseModel):
     extraction_status: str
     consented_at: datetime | None = None
     consent_is_legacy_incomplete: bool = False
+    has_existing_profile: bool = False
+    profile_changes: list[dict] = Field(default_factory=list)
 
 
 class PatientNoticeResponse(BaseModel):
@@ -997,17 +1023,23 @@ def intake_submission_response(
     db: Session | None = None,
 ) -> IntakeSubmissionResponse:
     consent = None
+    existing_profile = None
     if db is not None:
         consent = db.scalar(
             select(PatientDemoConsent).where(
                 PatientDemoConsent.intake_submission_id == submission.id
             )
         )
+        link = db.get(PatientIntakeLink, submission.intake_link_id)
+        patient_id = submission.created_patient_id or link.patient_id
+        if patient_id:
+            existing_profile = latest_profile_record(db, patient_id, submission.id)
     return IntakeSubmissionResponse(
         id=submission.id,
         display_name=submission.display_name,
         sex=submission.sex,
         date_of_birth=submission.date_of_birth,
+        phone=submission.phone,
         operator_relationship=submission.operator_relationship,
         status=submission.status,
         created_at=as_utc(submission.created_at),
@@ -1017,6 +1049,12 @@ def intake_submission_response(
         extraction_status=submission.extraction_status,
         consented_at=(as_utc(consent.consented_at) if consent else None),
         consent_is_legacy_incomplete=(consent.is_legacy_incomplete if consent else False),
+        has_existing_profile=existing_profile is not None,
+        profile_changes=(
+            intake_profile_changes(submission, existing_profile.basic)
+            if existing_profile
+            else []
+        ),
     )
 
 
@@ -1159,22 +1197,42 @@ def read_intake_link_status(
         return IntakeStatusResponse(state=state)
     patient = db.get(Patient, link.patient_id) if link.patient_id else None
     latest = latest_patient_submission(db, link.id) if patient else None
-    return IntakeStatusResponse(
-        state=state,
-        locked_name=patient.display_name if patient else None,
-        submission_status=latest.status if latest else None,
-        submitted_at=as_utc(latest.created_at) if latest else None,
-        review_note=latest.review_note if latest else None,
-        profile=(
-            {
+    profile = None
+    if patient:
+        formal = latest_profile_record(db, patient.id)
+        if formal:
+            profile = {
+                "display_name": (
+                    None
+                    if is_unknown_patient_name(formal.basic.get("display_name"))
+                    else formal.basic.get("display_name")
+                ),
+                "sex": formal.basic.get("sex") or "未说明",
+                "date_of_birth": formal.basic.get("date_of_birth") or "",
+                "phone": formal.basic.get("phone") or "",
+                "operator_relationship": formal.operator_relationship or "本人",
+                "has_document": False,
+            }
+        if latest:
+            profile = {
+                "display_name": latest.display_name,
                 "sex": latest.sex,
-                "date_of_birth": latest.date_of_birth.isoformat(),
+                "date_of_birth": latest.date_of_birth,
+                "phone": latest.phone,
                 "operator_relationship": latest.operator_relationship,
                 "has_document": bool(latest.document_storage_name),
             }
-            if latest
+    return IntakeStatusResponse(
+        state=state,
+        locked_name=(
+            patient.display_name
+            if patient and not is_unknown_patient_name(patient.display_name)
             else None
         ),
+        submission_status=latest.status if latest else None,
+        submitted_at=as_utc(latest.created_at) if latest else None,
+        review_note=latest.review_note if latest else None,
+        profile=profile,
     )
 
 
@@ -1213,10 +1271,12 @@ def submit_intake(
     if intake_link_state(link) != InvitationState.AVAILABLE:
         raise unavailable_invitation()
     patient = db.get(Patient, link.patient_id) if link.patient_id else None
-    if patient and request.display_name != patient.display_name:
+    if (
+        patient
+        and request.display_name != patient.display_name
+        and not is_unknown_patient_name(patient.display_name)
+    ):
         raise HTTPException(422, "患者姓名由医生设定，不能修改。")
-    if request.date_of_birth > date.today():
-        raise HTTPException(422, "出生日期不能晚于今天。")
     submission_digest = digest_invitation_token(request.intake_token + ":" + request.submission_key)
     existing = db.scalar(select(PatientIntakeSubmission).where(PatientIntakeSubmission.submission_digest == submission_digest))
     if existing is not None:
@@ -1254,6 +1314,7 @@ def submit_intake(
         display_name=request.display_name,
         sex=request.sex,
         date_of_birth=request.date_of_birth,
+        phone=request.phone,
         operator_relationship=request.operator_relationship,
         notice_version=notice.version,
         consented_at=utc_for_sqlite(datetime.now(UTC)),
@@ -1357,6 +1418,8 @@ def review_intake_submission(
     submission.reviewed_by_doctor_id = current_user.id
     submission.reviewed_at = utc_for_sqlite(datetime.now(UTC))
     submission.review_note = request.review_note
+    if submission.status == "approved":
+        append_intake_profile(db, submission, patient, current_user)
     db.commit()
     db.refresh(submission)
     return intake_submission_response(submission, db)
