@@ -19,7 +19,7 @@ from sqlalchemy import (
 from sqlalchemy import (
     Enum as SqlEnum,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from patient_follow_up_system.database import Base
 
@@ -29,6 +29,12 @@ class UserRole(StrEnum):
     DOCTOR = "doctor"
     STUDENT = "student"
     PATIENT = "patient"
+
+
+class PatientStatus(StrEnum):
+    INCOMPLETE = "incomplete"
+    ACTIVE = "active"
+    ARCHIVED = "archived"
 
 
 class User(Base):
@@ -48,6 +54,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
+    )
+    credential_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
     )
     role: Mapped[UserRole] = mapped_column(
         SqlEnum(
@@ -99,6 +108,12 @@ class PatientGrant(Base):
 
 class Patient(Base):
     __tablename__ = "patients"
+    __table_args__ = (
+        CheckConstraint(
+            "lifecycle_status IN ('incomplete', 'active', 'archived')",
+            name="ck_patient_lifecycle_status",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     patient_code: Mapped[str] = mapped_column(
@@ -122,6 +137,12 @@ class Patient(Base):
         index=True,
         nullable=True,
     )
+    lifecycle_status: Mapped[str] = mapped_column(
+        String(20), default=PatientStatus.INCOMPLETE.value, server_default="incomplete", nullable=False
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    archive_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.current_timestamp(),
@@ -266,6 +287,18 @@ class PatientIntakeLink(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class PatientIntakeLinkEvent(Base):
+    __tablename__ = "patient_intake_link_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    intake_link_id: Mapped[int] = mapped_column(ForeignKey("patient_intake_links.id"), index=True, nullable=False)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    previous_token_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    token_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
+
+
 class PatientIntakeSubmission(Base):
     __tablename__ = "patient_intake_submissions"
 
@@ -287,10 +320,13 @@ class PatientIntakeSubmission(Base):
     extraction_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
-    reviewed_by_doctor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id"), nullable=True)
+    duplicate_acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
+    duplicate_candidate_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]", nullable=False)
+    reviewed_by_doctor_id = synonym("reviewed_by_id")
 
 
 class PatientNoticeVersion(Base):
@@ -377,8 +413,20 @@ class PatientDocument(Base):
     confirmed_event_date: Mapped[date | None] = mapped_column(nullable=True, index=True)
     confirmed_label: Mapped[str | None] = mapped_column(String(100), nullable=True)
     doctor_summary: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    reviewed_by_doctor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
+    reviewed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
+    reviewed_by_doctor_id = synonym("reviewed_by_id")
+
+
+class PatientEvent(Base):
+    __tablename__ = "patient_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), index=True, nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
 
 

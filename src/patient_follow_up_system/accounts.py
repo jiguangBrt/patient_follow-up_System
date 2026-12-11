@@ -4,10 +4,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from patient_follow_up_system.auth import hash_password, require_roles
+from patient_follow_up_system.account_service import (
+    create_user_account,
+    update_user_password,
+)
+from patient_follow_up_system.auth import require_roles
 from patient_follow_up_system.database import get_db
 from patient_follow_up_system.models import AccountEvent, User, UserRole
 from patient_follow_up_system.web_pages import page_response
@@ -18,7 +21,7 @@ DB = Annotated[Session, Depends(get_db)]
 
 
 class AccountCreate(BaseModel):
-    username: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,49}$")
+    username: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,49}$")
     display_name: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=8, max_length=128)
     role: Literal["doctor", "student", "patient"]
@@ -34,6 +37,10 @@ class AccountCreate(BaseModel):
 
 class AccountStatus(BaseModel):
     is_active: bool
+
+
+class PasswordReset(BaseModel):
+    password: str = Field(min_length=8, max_length=128)
 
 
 def account_info(user: User) -> dict:
@@ -76,22 +83,16 @@ def create_account(request: AccountCreate, db: DB, admin: Admin):
             raise HTTPException(422, "学生账号必须选择一位启用的所属医生。")
     elif request.mentor_doctor_id is not None:
         raise HTTPException(422, "只有学生账号可以指定所属医生。")
-    user = User(
-        username=request.username,
+    user = create_user_account(
+        db,
+        actor=admin,
         display_name=request.display_name,
-        password_hash=hash_password(request.password),
+        password=request.password,
         role=UserRole(request.role),
         mentor_doctor_id=request.mentor_doctor_id,
-        is_active=True,
+        username=request.username,
     )
-    db.add(user)
-    try:
-        db.flush()
-        db.add(AccountEvent(actor_id=admin.id, target_id=user.id, action="create"))
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "用户名已存在，请使用其他用户名。") from exc
+    db.commit()
     return account_info(user)
 
 
@@ -110,4 +111,22 @@ def change_status(user_id: int, request: AccountStatus, db: DB, admin: Admin):
             )
         )
         db.commit()
+    return account_info(user)
+
+
+@router.post("/admin/accounts/{user_id}/password")
+def reset_account_password(
+    user_id: int, request: PasswordReset, db: DB, admin: Admin
+):
+    user = db.get(User, user_id)
+    if user is None or user.role not in (
+        UserRole.DOCTOR,
+        UserRole.STUDENT,
+        UserRole.PATIENT,
+    ):
+        raise HTTPException(404, "账号不存在。")
+    update_user_password(
+        db, actor=admin, target=user, password=request.password, action="password_reset"
+    )
+    db.commit()
     return account_info(user)

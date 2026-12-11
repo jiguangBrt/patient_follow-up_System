@@ -11,7 +11,7 @@ function status(text,error=false) { $("status").textContent=text; $("status").cl
 async function request(path,body) {
   const response=await AppPaths.fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const data=await readResponse(response);
-  if(!response.ok) { const error=new Error(typeof data.detail==="string"?data.detail:"请检查填写的信息和文件。"); error.status=response.status; throw error; }
+  if(!response.ok) { const error=new Error(typeof data.detail==="string"?data.detail:data.detail?.message||"请检查填写的信息和文件。"); error.status=response.status;error.detail=data.detail; throw error; }
   return data;
 }
 async function readResponse(response) {
@@ -69,7 +69,12 @@ $("intakeForm").onsubmit=async event=>{
       const bytes=new Uint8Array(await file.arrayBuffer());let binary="";bytes.forEach(byte=>{binary+=String.fromCharCode(byte);});
       Object.assign(body,{document_name:file.name,document_mime_type:file.type,document_base64:btoa(binary)});
     }
-    const result=await request("/intake-submissions",body);
+    let result;
+    try{result=await request("/intake-submissions",body);}
+    catch(error){
+      if(error.status!==409||error.detail?.code!=="possible_duplicate"||!window.confirm(`${error.message}\n确认这是不同患者并保留独立档案？`))throw error;
+      result=await request("/intake-submissions",{...body,duplicate_acknowledged:true});
+    }
     showReviewStatus(result.status,result.created_at,result.has_document,result.notice_version);
     $("document").value="";$("preview").classList.add("hidden");
   } catch(error) {if(error.status===409){$("consent").checked=false;$("continueButton").disabled=true;await check();}else{status(error.message||"提交失败，请稍后再试。",true);if(error.status===410){$("intakeForm").classList.add("hidden");status("二维码已停用，无法继续提交，请联系医护人员。",true);}}}

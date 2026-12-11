@@ -582,7 +582,7 @@ def review(document_id: int, request: Review, db: DB, doctor: Doctor):
         if doc.source_kind == "intake":
             submission = db.get(PatientIntakeSubmission, doc.source_id)
             submission.status, submission.created_patient_id = "approved", patient.id
-            submission.reviewed_by_doctor_id, submission.reviewed_at = doctor.id, now
+            submission.reviewed_by_id, submission.reviewed_at = doctor.id, now
             for consent in db.scalars(
                 select(PatientDemoConsent).where(
                     PatientDemoConsent.intake_submission_id == submission.id
@@ -597,7 +597,7 @@ def review(document_id: int, request: Review, db: DB, doctor: Doctor):
             source.doctor_summary = (
                 "逐字段审核内容见结构化病历档案；就诊日期已经医生确认。"
             )
-            source.reviewed_by_doctor_id, source.reviewed_at = doctor.id, now
+            source.reviewed_by_id, source.reviewed_at = doctor.id, now
         changes["patient_id"] = patient.id
     doc.reviewed_by_id, doc.reviewed_at = doctor.id, now
     doc.version += 1

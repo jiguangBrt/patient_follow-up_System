@@ -16,6 +16,7 @@ function setup(actualRole,entry="team"){
   const calls=[],saved=[],destinations=[],historyURLs=[];
   const sandbox={document:{getElementById:$,querySelectorAll:()=>tabs,createTextNode:text=>({textContent:text})},URL,URLSearchParams,
     location:{href:`https://example.test/patientfollowup/?role=${entry}`,search:`?role=${entry}`,replace:url=>destinations.push(url)},history:{replaceState:(_,__,url)=>historyURLs.push(url)},
+    AppPassword:{bind:(input,button)=>{button.onclick=()=>{const visible=input.type==="password";input.type=visible?"text":"password";button.setAttribute("aria-pressed",String(visible));};}},
     AppSession:{roles:{doctor:{path:"/patientfollowup/doctor"},student:{path:"/patientfollowup/doctor"},patient:{path:"/patientfollowup/patient"},admin:{path:"/patientfollowup/admin"}},save:(token,role)=>saved.push({token,role})},
     AppPaths:{fetch:async(path,options)=>{calls.push({path,options});return {ok:true,json:async()=>path==="/auth/login"?{access_token:"fixture-token"}:{role:actualRole}};}}};
   vm.createContext(sandbox);vm.runInContext(source,sandbox);

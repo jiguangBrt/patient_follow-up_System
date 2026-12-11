@@ -141,6 +141,7 @@ function fileAsBase64(file) {
 $("patientLogout").onclick = () => {
   AppSession.logout("patient");
 };
+$("changeOwnPassword").onclick = () => AppPassword.change(patientToken, "patient");
 $("unboundLogout").onclick = () => AppSession.logout("patient");
 
 $("showDocumentUpload").onclick = () => {

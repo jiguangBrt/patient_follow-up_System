@@ -6,6 +6,7 @@
   <title>患者中心</title>
   <link rel="stylesheet" href="/static/app.css?v=20260911-5">
   <link rel="stylesheet" href="/static/theme.css?v=20261028-theme-4">
+  <link rel="stylesheet" href="/static/password.css?v=20261211-password-1">
   <script src="/static/accessibility.js?v=20261028-theme-4"></script>
 </head>
 <body class="patient-page">
@@ -14,7 +15,7 @@
     <section class="card patient-card hidden" id="patientUnbound"><h2>等待关联本人档案</h2><p class="plain-help">请联系医生，使用专属邀请完成首次认领。关联后，就能在这里查看本人资料。</p><button id="unboundLogout" class="secondary">退出登录</button></section>
 
     <section class="card patient-card hidden" id="patientHome">
-      <div class="toolbar"><div><p class="step-label">我的档案</p><h2 id="patientName"></h2></div><button id="patientLogout" class="secondary">退出</button></div>
+      <div class="toolbar"><div><p class="step-label">我的档案</p><h2 id="patientName"></h2></div><div class="row"><button id="changeOwnPassword" class="secondary" type="button">修改密码</button><button id="patientLogout" class="secondary">退出</button></div></div>
       <div id="patientStatus" class="status" role="status"></div>
       <div class="patient-details">
         <p><strong>系统患者编号：</strong><span id="patientCode"></span></p>
@@ -47,6 +48,7 @@
     <div id="patientMessage" class="status hidden" role="status" aria-live="polite"></div>
     <aside class="care-note"><strong>请注意</strong><p>当前为医生客户试用版，不提供诊断、处方或急救服务。</p></aside>
   </main>
+  <script src="/static/password.js?v=20261211-password-1"></script>
   <script src="/static/session.js?v=20261027-team-2"></script>
   <script src="/static/patient.js?v=20261020-2"></script>
 </body>

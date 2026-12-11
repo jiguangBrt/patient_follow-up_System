@@ -24,7 +24,7 @@ async function setup(role="doctor"){
   $("studentForm").reset=()=>["studentUsername","studentName","studentPassword","studentConfirm"].forEach(id=>{$(id).value="";});
   $("grantForm").reset=()=>{["grantStudent","grantNote","grantStart","grantEnd"].forEach(id=>{$(id).value="";});$("grantView").checked=true;$("grantPermanent").checked=false;$("grantEdit").checked=false;$("grantReview").checked=false;};
   const responses={"/auth/me":{role,display_name:"虚构医生"},"/doctor/students":[{id:8,username:"fixture",display_name:"虚构学生",is_active:true}],"/doctor/student-permissions":[]};
-  const sandbox={document:{getElementById:$,createElement:()=>new Element(),querySelectorAll:()=>[]},AppSession:{staffRole:()=>role,require:()=>"fixture-token",logout(){}},DoctorShell:{setUser(){}},Intl,Date,Option:function(text,value){this.textContent=text;this.value=value;},AppPaths:{fetch:async(path,options={})=>{calls.push({path,...options,body:options.body?JSON.parse(options.body):undefined});return {ok:true,json:async()=>options.method==="POST"&&path==="/doctor/students"?{id:9,username:"stu_generated",display_name:"虚构学生",is_active:true}:responses[path]??{}};}}};
+  const sandbox={document:{getElementById:$,createElement:()=>new Element(),querySelectorAll:()=>[]},AppPassword:{bind:(input,button)=>{const render=visible=>{input.type=visible?"text":"password";button.textContent=visible?"隐藏密码":"显示密码";button.setAttribute("aria-pressed",String(visible));};button.onclick=()=>render(input.type==="password");render(false);return()=>render(false);},change(){},reset(){}},AppSession:{staffRole:()=>role,require:()=>"fixture-token",logout(){}},DoctorShell:{setUser(){}},Intl,Date,Option:function(text,value){this.textContent=text;this.value=value;},AppPaths:{fetch:async(path,options={})=>{calls.push({path,...options,body:options.body?JSON.parse(options.body):undefined});return {ok:true,json:async()=>options.method==="POST"&&path==="/doctor/students"?{id:9,username:"stu_generated",display_name:"虚构学生",is_active:true}:responses[path]??{}};}}};
   vm.createContext(sandbox);vm.runInContext(source,sandbox);await settle();await settle();return {$,calls,responses};
 }
 
@@ -78,7 +78,7 @@ test("student row offers settings without history and reloads existing configura
   ];
   await $("refreshTeam").onclick();
   const actions=$("students").children[0].children[5].children[0].children;
-  assert.deepEqual(actions.map(button=>button.textContent),["设置权限","停用"]);
+  assert.deepEqual(actions.map(button=>button.textContent),["设置权限","重置密码","停用"]);
   await actions[0].onclick();
   assert.equal($("grantDialog").open,true);assert.equal($("grantStudent").value,"8");
   assert.equal($("grantNote").value,"保留的备注");assert.equal($("grantPermanent").checked,true);assert.equal($("grantEdit").checked,true);assert.equal($("grantReview").checked,false);

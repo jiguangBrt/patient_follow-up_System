@@ -28,8 +28,7 @@
   }
   function empty(body,count,text) {if(!body.children.length){const td=node("td",text);td.colSpan=count;td.className="team-empty";const tr=node("tr");tr.append(td);body.append(tr);}}
   function resetStudent() {
-    $("studentForm").reset();$("studentConfirm").setCustomValidity("");dialogError("studentError");
-    [["studentPassword","showPassword"],["studentConfirm","showConfirm"]].forEach(([input,id])=>{$(input).type="password";$(id).textContent="显示密码";$(id).setAttribute("aria-pressed","false");});
+    $("studentForm").reset();$("studentConfirm").setCustomValidity("");dialogError("studentError");resetPasswordVisibility.forEach(reset=>reset?.());
   }
   function openStudent() {if(creatingStudent)return;resetStudent();openModal("studentDialog");$("studentName").focus();}
   function currentPermission(studentId) {return grants.find(g=>g.student_id===studentId&&g.scope==="doctor"&&["active","scheduled"].includes(g.state));}
@@ -56,7 +55,8 @@
       const operations=node("div");operations.className="team-actions";
       const assign=action("设置权限",()=>openGrant(student));assign.disabled=!student.is_active;assign.setAttribute("aria-haspopup","dialog");
       const toggle=action(student.is_active?"停用":"启用",async()=>{await api(`/doctor/students/${student.id}`,{method:"PATCH",body:JSON.stringify({is_active:!student.is_active})});await load();message("学生账号状态已更新。");});
-      if(student.is_active)toggle.classList.add("stop-student");operations.append(assign,toggle);
+      const reset=action("重置密码",()=>AppPassword.reset({token,path:`/doctor/students/${student.id}/password`,name:student.display_name,onSuccess:()=>message(`已重置${student.display_name}的密码，其旧登录状态已失效。`)}));
+      if(student.is_active)toggle.classList.add("stop-student");operations.append(assign,reset,toggle);
       const state=node("span",student.is_active?"启用":"停用");state.className=`account-state ${student.is_active?"":"inactive"}`;
       const current=currentPermission(student.id);
       const summary=current?(current.state==="scheduled"?"尚未生效":permissionNames(current)):grants.some(g=>g.student_id===student.id&&g.state==="active")?"旧版患者授权":"未设置";
@@ -64,9 +64,9 @@
     }));
     empty($("students"),6,"暂无学生，点击右上角“新增学生”开通账号。");
   }
-  [["studentPassword","showPassword"],["studentConfirm","showConfirm"]].forEach(([input,id])=>{
-    $(id).onclick=()=>{const visible=$(input).type==="password";$(input).type=visible?"text":"password";$(id).textContent=visible?"隐藏密码":"显示密码";$(id).setAttribute("aria-pressed",String(visible));};
+  const resetPasswordVisibility = [["studentPassword","showPassword"],["studentConfirm","showConfirm"]].map(([input,id])=>{
     $(input).oninput=()=>$("studentConfirm").setCustomValidity("");
+    return AppPassword.bind($(input),$(id));
   });
   $("studentForm").onsubmit=async event=>{
     event.preventDefault();if(creatingStudent)return;dialogError("studentError");
@@ -97,6 +97,7 @@
   $("newStudent").onclick=openStudent;
   $("grantPermanent").onchange=periodState;$("grantView").onchange=viewState;
   $("refreshTeam").onclick=()=>load().catch(error=>message(error.message,true));
+  $("changeOwnPassword").onclick=()=>AppPassword.change(token,role);
   $("logout").onclick=()=>AppSession.logout(role);
   async function init() {
     if(!token)return;

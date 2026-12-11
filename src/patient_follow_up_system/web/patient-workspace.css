@@ -66,3 +66,11 @@ body.patients-view { overflow:hidden; }
 .profile-warning { padding:10px 12px; border-radius:6px; background:#fff4dc; color:#795d20; }
 @media(max-width:650px) { .profile-grid {grid-template-columns:minmax(0,1fr);} .profile-diet {grid-template-columns:repeat(2,minmax(0,1fr));} }
 @media print { body > * {display:none !important;} #inviteCard {display:block !important; position:static; margin:0 auto; border:0; box-shadow:none; width:auto; max-height:none; text-align:center; overflow:visible;} #inviteCard::backdrop {display:none;} #inviteCard .no-print {display:none !important;} #qr svg {width:65mm;height:65mm;margin-inline:auto;} }
+
+.patient-name-button::after {
+  content: attr(data-status-label);
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  opacity: 0.75;
+}

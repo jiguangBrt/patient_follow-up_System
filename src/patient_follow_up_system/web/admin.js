@@ -21,7 +21,8 @@
       const loginCell=document.createElement("td");loginCell.className="account-login-time";loginCell.textContent=account.last_login_at?loginTimeFormat.format(new Date(account.last_login_at)):"暂无记录";row.append(loginCell);
       const actionCell=document.createElement("td"), button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=account.is_active?"停用":"启用";
       button.onclick=async()=>{button.disabled=true;try{await api(`/admin/accounts/${account.id}`,{method:"PATCH",body:JSON.stringify({is_active:!account.is_active})});await load();message("账号状态已更新");}catch(error){message(error.message,true);button.disabled=false;}};
-      actionCell.append(button);row.append(actionCell);return row;
+      const reset=document.createElement("button");reset.type="button";reset.className="secondary";reset.textContent="重置密码";reset.onclick=()=>AppPassword.reset({token,path:`/admin/accounts/${account.id}/password`,name:account.display_name,onSuccess:()=>message(`已重置${account.display_name}的密码，其旧登录状态已失效。`)});
+      actionCell.append(button,reset);row.append(actionCell);return row;
     }));
     if(!filtered.length){const row=document.createElement("tr"),cell=document.createElement("td");cell.colSpan=7;cell.textContent="没有匹配的账号。";row.append(cell);$("accounts").append(row);}
   }
@@ -38,18 +39,13 @@
     $("message").classList.add("hidden");if(description){$("placeholderTitle").textContent=title;$("placeholderDescription").textContent=description;}
   }
   const passwordControls = [["newPassword", "toggleNewPassword", "初始密码"], ["confirmPassword", "toggleConfirmPassword", "确认密码"]];
-  function setPasswordVisible(inputId, buttonId, label, visible) {
-    $(inputId).type = visible ? "text" : "password";
-    $(buttonId).setAttribute("aria-label", `${visible ? "隐藏" : "显示"}${label}`);
-    $(buttonId).setAttribute("aria-pressed", String(visible));
-  }
-  passwordControls.forEach(([inputId, buttonId, label]) => {
-    $(buttonId).onclick = () => setPasswordVisible(inputId, buttonId, label, $(inputId).type === "password");
+  const resetPasswordVisibility = passwordControls.map(([inputId, buttonId, label]) => AppPassword.bind($(inputId), $(buttonId), label));
+  passwordControls.forEach(([inputId]) => {
     $(inputId).addEventListener("input", () => $("confirmPassword").setCustomValidity(""));
   });
   $("accountForm").onreset = () => {
     setTimeout(mentorState,0);
-    passwordControls.forEach(([inputId, buttonId, label]) => setPasswordVisible(inputId, buttonId, label, false));
+    resetPasswordVisibility.forEach(reset => reset?.());
     $("confirmPassword").setCustomValidity("");
   };
   $("accountForm").onsubmit=async event=>{event.preventDefault();
@@ -59,12 +55,13 @@
       return;
     }
     const button=event.target.querySelector('button[type="submit"]');button.disabled=true;try{
-    await api("/admin/accounts",{method:"POST",body:JSON.stringify({username:$("newUsername").value,display_name:$("displayName").value,password:$("newPassword").value,role:$("role").value,mentor_doctor_id:$("role").value==="student"?Number($("mentorDoctor").value):null})});
-    event.target.reset();await load();history.replaceState(null,"",AppPaths.url("/admin#accounts"));activateView();message("账号已开通");
+    const created=await api("/admin/accounts",{method:"POST",body:JSON.stringify({display_name:$("displayName").value,password:$("newPassword").value,role:$("role").value,mentor_doctor_id:$("role").value==="student"?Number($("mentorDoctor").value):null})});
+    event.target.reset();await load();history.replaceState(null,"",AppPaths.url("/admin#accounts"));activateView();message(`账号已开通：${created.username}。请使用列表中的账号和初始密码登录。`);
   }catch(error){message(error.message,true);}finally{button.disabled=false;}};
   ["accountSearch","roleFilter","statusFilter"].forEach(id=>$(id).addEventListener(id==="accountSearch"?"input":"change",renderAccounts));
   $("refresh").onclick=()=>load().catch(error=>message(error.message,true));
   $("role").onchange=mentorState;
+  $("changeOwnPassword").onclick=()=>AppPassword.change(token,"admin");
   $("logout").onclick=()=>AppSession.logout("admin");
   window.addEventListener("hashchange",activateView);
   async function init(){if(!token)return;try{const me=await api("/auth/me");if(me.role!=="admin"){AppSession.logout("admin");return;}DoctorShell.setUser(me.display_name);await load();activateView();}catch(error){message(error.message,true);}}

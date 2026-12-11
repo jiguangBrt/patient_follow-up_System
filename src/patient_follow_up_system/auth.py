@@ -37,12 +37,15 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return password_hash.verify(password, hashed_password)
 
 
-def create_access_token(user_id: int, role: UserRole) -> str:
+def create_access_token(
+    user_id: int, role: UserRole, credential_version: int = 0
+) -> str:
     now = datetime.now(UTC)
     expire_minutes = int(require_env("ACCESS_TOKEN_EXPIRE_MINUTES"))
     payload = {
         "sub": str(user_id),
         "role": role.value,
+        "ver": credential_version,
         "iat": now,
         "exp": now + timedelta(minutes=expire_minutes),
     }
@@ -97,11 +100,18 @@ def get_current_user(
         payload = decode_access_token(token)
         user_id = int(str(payload.get("sub")))
         token_role = UserRole(str(payload.get("role")))
+        credential_version = int(payload.get("ver", 0))
     except (InvalidTokenError, TypeError, ValueError) as exc:
         raise credentials_exception from exc
 
     user = db.get(User, user_id)
-    if user is None or not user.is_active or user.role != token_role or not mentor_active(db, user):
+    if (
+        user is None
+        or not user.is_active
+        or user.role != token_role
+        or user.credential_version != credential_version
+        or not mentor_active(db, user)
+    ):
         raise credentials_exception
     return user
 

@@ -17,14 +17,18 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from patient_follow_up_system.accounts import router as accounts_router
+from patient_follow_up_system.account_service import (
+    create_user_account,
+    update_user_password,
+)
+from patient_follow_up_system.accounts import PasswordReset, router as accounts_router
 from patient_follow_up_system.auth import (
     authenticate_user,
     create_access_token,
     get_current_user,
-    hash_password,
     require_env,
     require_roles,
+    verify_password,
 )
 from patient_follow_up_system.clinical import router as clinical_router
 from patient_follow_up_system.database import get_db
@@ -45,15 +49,20 @@ from patient_follow_up_system.models import (
     Patient,
     PatientDemoConsent,
     PatientDocument,
+    PatientEvent,
     PatientIntakeLink,
+    PatientIntakeLinkEvent,
     PatientIntakeSubmission,
     PatientInvitation,
     PatientNoticeVersion,
+    PatientStatus,
     User,
     UserRole,
 )
 from patient_follow_up_system.patient_profile import (
     append_intake_profile,
+    duplicate_error,
+    find_duplicate_patients,
     intake_profile_changes,
     is_unknown_patient_name,
     latest_profile_record,
@@ -109,6 +118,11 @@ class LoginRequest(BaseModel):
     role: UserRole | Literal["team"] | None = None
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str
@@ -132,11 +146,17 @@ class PatientCreateRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=100)
 
 
+class PatientLifecycleRequest(BaseModel):
+    action: Literal["archive", "restore"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class PatientResponse(BaseModel):
     id: int
     patient_code: str
     display_name: str
     is_bound: bool
+    lifecycle_status: PatientStatus
     created_at: datetime
     permissions: list[str] = Field(default_factory=list)
 
@@ -262,6 +282,7 @@ class IntakeSubmissionRequest(IntakeTokenRequest):
         return value
     notice_version_id: int = Field(ge=1)
     consent_given: bool
+    duplicate_acknowledged: bool = False
     document_name: str | None = Field(default=None, min_length=1, max_length=255)
     document_mime_type: str | None = Field(
         default=None, pattern=r"^(image/jpeg|image/png|application/pdf)$"
@@ -289,6 +310,8 @@ class IntakeSubmissionResponse(BaseModel):
     consent_is_legacy_incomplete: bool = False
     has_existing_profile: bool = False
     profile_changes: list[dict] = Field(default_factory=list)
+    patient_lifecycle_status: PatientStatus | None = None
+    reviewed_by_id: int | None = None
 
 
 class PatientNoticeResponse(BaseModel):
@@ -336,6 +359,7 @@ class PatientDocumentResponse(BaseModel):
     consented_at: datetime
     notice_version: str
     reviewed_at: datetime | None
+    reviewed_by_id: int | None = None
     created_at: datetime
 
 
@@ -387,6 +411,7 @@ def patient_response(patient: Patient) -> PatientResponse:
         patient_code=patient.patient_code,
         display_name=patient.display_name,
         is_bound=patient.patient_user_id is not None,
+        lifecycle_status=patient.lifecycle_status,
         created_at=as_utc(patient.created_at),
     )
 
@@ -502,6 +527,7 @@ def patient_document_response(
         consented_at=as_utc(document.consented_at),
         notice_version=notice.version if notice else "unknown",
         reviewed_at=as_utc(document.reviewed_at) if document.reviewed_at else None,
+        reviewed_by_id=document.reviewed_by_id,
         created_at=as_utc(document.created_at),
     )
 
@@ -533,17 +559,6 @@ def decode_uploaded_document(
 
 def patient_upload_root() -> Path:
     return Path(os.getenv("PATIENT_UPLOAD_DIR", ".local/patient_uploads"))
-
-
-def generate_numeric_patient_username(db: Session) -> str:
-    for _ in range(20):
-        username = str(secrets.randbelow(90_000_000) + 10_000_000)
-        if db.scalar(select(User.id).where(User.username == username)) is None:
-            return username
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="暂时无法分配患者账号，请稍后重试。",
-    )
 
 
 def generate_record_code(db: Session, model: type, column, prefix: str) -> str:
@@ -683,7 +698,7 @@ def login(
         )
 
     expire_minutes = int(require_env("ACCESS_TOKEN_EXPIRE_MINUTES"))
-    access_token = create_access_token(user.id, user.role)
+    access_token = create_access_token(user.id, user.role, user.credential_version)
     user.last_login_at = utc_for_sqlite(datetime.now(UTC))
     db.commit()
     return TokenResponse(
@@ -698,6 +713,25 @@ def read_current_user(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> UserResponse:
     return user_response(current_user)
+
+
+@app.post("/auth/password")
+def change_own_password(
+    request: PasswordChangeRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    if not verify_password(request.current_password, current_user.password_hash):
+        raise HTTPException(400, "当前密码不正确。")
+    update_user_password(
+        db,
+        actor=current_user,
+        target=current_user,
+        password=request.new_password,
+        action="password_change",
+    )
+    db.commit()
+    return {"changed": True}
 
 
 @app.post(
@@ -761,6 +795,100 @@ def read_patient(
     ],
 ) -> PatientResponse:
     patient = accessible_patient_or_404(db, patient_id, current_user)
+    return patient_response(patient)
+
+
+@app.post("/patients/{patient_id}/lifecycle", response_model=PatientResponse)
+def change_patient_lifecycle(
+    patient_id: int,
+    request: PatientLifecycleRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(UserRole.DOCTOR))],
+):
+    patient = accessible_patient_or_404(db, patient_id, current_user)
+    now = utc_for_sqlite(datetime.now(UTC))
+    if request.action == "archive":
+        if patient.lifecycle_status != PatientStatus.ARCHIVED:
+            patient.lifecycle_status = PatientStatus.ARCHIVED
+            patient.archived_at = now
+            patient.archived_by_id = current_user.id
+            patient.archive_reason = request.reason.strip() if request.reason else None
+            db.add(
+                PatientEvent(
+                    patient_id=patient.id,
+                    actor_id=current_user.id,
+                    action="archive",
+                    details={"reason": patient.archive_reason},
+                )
+            )
+    elif patient.lifecycle_status == PatientStatus.ARCHIVED:
+        latest = latest_profile_record(db, patient.id)
+        patient.lifecycle_status = (
+            PatientStatus.ACTIVE
+            if latest and latest.status == "confirmed"
+            else PatientStatus.INCOMPLETE
+        )
+        db.add(
+            PatientEvent(
+                patient_id=patient.id,
+                actor_id=current_user.id,
+                action="restore",
+                details={"previous_archive_reason": patient.archive_reason},
+            )
+        )
+        patient.archived_at = None
+        patient.archived_by_id = None
+        patient.archive_reason = None
+    db.commit()
+    return patient_response(patient)
+
+
+@app.get("/patients/{patient_id}/events")
+def patient_lifecycle_events(
+    patient_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        User,
+        Depends(require_roles(UserRole.DOCTOR, UserRole.STUDENT, UserRole.PATIENT)),
+    ],
+):
+    patient = accessible_patient_or_404(db, patient_id, current_user)
+    rows = db.scalars(
+        select(PatientEvent)
+        .where(PatientEvent.patient_id == patient.id)
+        .order_by(PatientEvent.id.desc())
+    )
+    return [
+        {
+            "id": row.id,
+            "action": row.action,
+            "actor_id": row.actor_id,
+            "details": row.details,
+            "created_at": as_utc(row.created_at),
+        }
+        for row in rows
+    ]
+
+
+@app.post("/patients/{patient_id}/account/password", response_model=PatientResponse)
+def reset_patient_password(
+    patient_id: int,
+    request: PasswordReset,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(UserRole.DOCTOR))],
+):
+    patient = accessible_patient_or_404(db, patient_id, current_user)
+    patient_user = db.get(User, patient.patient_user_id) if patient.patient_user_id else None
+    if patient_user is None or patient_user.role != UserRole.PATIENT:
+        raise HTTPException(404, "该患者尚未关联本人账号。")
+    update_user_password(
+        db,
+        actor=current_user,
+        target=patient_user,
+        password=request.password,
+        action="password_reset",
+    )
+    db.commit()
     return patient_response(patient)
 
 
@@ -988,16 +1116,14 @@ def register_and_bind_patient_invitation(
             status_code=status.HTTP_409_CONFLICT,
             detail="该患者档案已经关联账号，请使用已有账号登录。",
         )
-    username = generate_numeric_patient_username(db)
-    user = User(
-        username=username,
+    user = create_user_account(
+        db,
+        actor=None,
         display_name=patient.display_name,
-        password_hash=hash_password(request.password),
+        password=request.password,
         role=UserRole.PATIENT,
     )
-    db.add(user)
     try:
-        db.flush()
         patient.patient_user_id = user.id
         invitation.used_count += 1
         invitation.last_used_at = utc_for_sqlite(datetime.now(UTC))
@@ -1011,7 +1137,7 @@ def register_and_bind_patient_invitation(
     db.refresh(patient)
     return InvitationRegisterResponse(
         username=user.username,
-        access_token=create_access_token(user.id, user.role),
+        access_token=create_access_token(user.id, user.role, user.credential_version),
         token_type="bearer",
         expires_in=int(require_env("ACCESS_TOKEN_EXPIRE_MINUTES")) * 60,
         patient=patient_response(patient),
@@ -1024,6 +1150,7 @@ def intake_submission_response(
 ) -> IntakeSubmissionResponse:
     consent = None
     existing_profile = None
+    target_patient = None
     if db is not None:
         consent = db.scalar(
             select(PatientDemoConsent).where(
@@ -1033,6 +1160,7 @@ def intake_submission_response(
         link = db.get(PatientIntakeLink, submission.intake_link_id)
         patient_id = submission.created_patient_id or link.patient_id
         if patient_id:
+            target_patient = db.get(Patient, patient_id)
             existing_profile = latest_profile_record(db, patient_id, submission.id)
     return IntakeSubmissionResponse(
         id=submission.id,
@@ -1055,6 +1183,10 @@ def intake_submission_response(
             if existing_profile
             else []
         ),
+        patient_lifecycle_status=(
+            target_patient.lifecycle_status if target_patient else None
+        ),
+        reviewed_by_id=submission.reviewed_by_id,
     )
 
 
@@ -1084,6 +1216,18 @@ def patient_qr_response(link, patient, http_request):
     )
 
 
+def record_intake_link_event(db, link, actor, action, previous_token_digest=None):
+    db.add(
+        PatientIntakeLinkEvent(
+            intake_link_id=link.id,
+            actor_id=actor.id,
+            action=action,
+            previous_token_digest=previous_token_digest,
+            token_digest=link.token_digest,
+        )
+    )
+
+
 @app.post("/patients/{patient_id}/intake-link", response_model=IntakeLinkCreateResponse)
 def patient_intake_link(
     patient_id: int,
@@ -1092,6 +1236,8 @@ def patient_intake_link(
     current_user: Annotated[User, Depends(require_roles(UserRole.DOCTOR))],
 ):
     patient = accessible_patient_or_404(db, patient_id, current_user)
+    if patient.lifecycle_status == PatientStatus.ARCHIVED:
+        raise HTTPException(409, "已归档档案不能生成或轮换普通补录二维码。")
     link = db.scalar(
         select(PatientIntakeLink).where(PatientIntakeLink.patient_id == patient.id)
     )
@@ -1106,6 +1252,8 @@ def patient_intake_link(
         )
         db.add(link)
         try:
+            db.flush()
+            record_intake_link_event(db, link, current_user, "create")
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -1116,6 +1264,42 @@ def patient_intake_link(
             )
             if link is None:
                 raise HTTPException(409, "生成二维码发生冲突，请重试。")
+    return patient_qr_response(link, patient, http_request)
+
+
+@app.post("/patients/{patient_id}/intake-link/rotate", response_model=IntakeLinkCreateResponse)
+def rotate_patient_intake_link(
+    patient_id: int,
+    http_request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(UserRole.DOCTOR))],
+):
+    patient = accessible_patient_or_404(db, patient_id, current_user)
+    if patient.lifecycle_status == PatientStatus.ARCHIVED:
+        raise HTTPException(409, "已归档档案不能生成或轮换普通补录二维码。")
+    link = db.scalar(
+        select(PatientIntakeLink).where(PatientIntakeLink.patient_id == patient.id)
+    )
+    if link is None:
+        return patient_intake_link(patient_id, http_request, db, current_user)
+    db.execute(
+        update(PatientIntakeLink)
+        .where(PatientIntakeLink.id == link.id)
+        .values(used_count=PatientIntakeLink.used_count)
+    )
+    db.refresh(link)
+    previous_digest = link.token_digest
+    nonce = secrets.token_urlsafe(32)
+    link.access_nonce = nonce
+    link.token_digest = digest_invitation_token(patient_link_token(nonce))
+    link.revoked_at = None
+    link.used_count = 0
+    record_intake_link_event(db, link, current_user, "rotate", previous_digest)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "二维码轮换发生冲突，请重试。") from exc
     return patient_qr_response(link, patient, http_request)
 
 
@@ -1155,6 +1339,8 @@ def create_intake_link(
         expires_at=utc_for_sqlite(expires_at),
     )
     db.add(link)
+    db.flush()
+    record_intake_link_event(db, link, current_user, "create")
     db.commit()
     db.refresh(link)
     url = f"{public_base_url(http_request)}/intake#token={token}"
@@ -1247,8 +1433,40 @@ def revoke_intake_link(
         raise HTTPException(status_code=404, detail="Intake link was not found in the allowed data scope.")
     if link.revoked_at is None:
         link.revoked_at = utc_for_sqlite(datetime.now(UTC))
+        record_intake_link_event(db, link, current_user, "revoke")
         db.commit()
     return InvitationRevokeResponse(id=link.id, state=InvitationState.REVOKED)
+
+
+@app.get("/intake-links/{link_id}/events")
+def intake_link_events(
+    link_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(require_roles(UserRole.DOCTOR))],
+):
+    link = db.scalar(
+        select(PatientIntakeLink).where(
+            PatientIntakeLink.id == link_id,
+            PatientIntakeLink.created_by_doctor_id == current_user.id,
+        )
+    )
+    if link is None:
+        raise HTTPException(404, "Intake link was not found in the allowed data scope.")
+    rows = db.scalars(
+        select(PatientIntakeLinkEvent)
+        .where(PatientIntakeLinkEvent.intake_link_id == link.id)
+        .order_by(PatientIntakeLinkEvent.id)
+    )
+    return [
+        {
+            "action": row.action,
+            "actor_id": row.actor_id,
+            "previous_token_digest": row.previous_token_digest,
+            "token_digest": row.token_digest,
+            "created_at": as_utc(row.created_at),
+        }
+        for row in rows
+    ]
 
 
 @app.post("/intake-submissions", response_model=IntakeSubmissionResponse, status_code=201)
@@ -1281,6 +1499,20 @@ def submit_intake(
     existing = db.scalar(select(PatientIntakeSubmission).where(PatientIntakeSubmission.submission_digest == submission_digest))
     if existing is not None:
         return intake_submission_response(existing, db)
+    if patient and patient.lifecycle_status == PatientStatus.ARCHIVED:
+        raise unavailable_invitation()
+    duplicates = find_duplicate_patients(
+        db,
+        responsible_doctor_id=(
+            patient.responsible_doctor_id if patient else link.created_by_doctor_id
+        ),
+        display_name=request.display_name,
+        date_of_birth=request.date_of_birth,
+        phone=request.phone,
+        exclude_patient_id=patient.id if patient else None,
+    )
+    if duplicates and not request.duplicate_acknowledged:
+        raise duplicate_error(duplicates, public=True)
     if patient:
         latest = latest_patient_submission(db, link.id)
         if latest and latest.status == "pending":
@@ -1318,6 +1550,8 @@ def submit_intake(
         operator_relationship=request.operator_relationship,
         notice_version=notice.version,
         consented_at=utc_for_sqlite(datetime.now(UTC)),
+        duplicate_acknowledged=bool(duplicates and request.duplicate_acknowledged),
+        duplicate_candidate_ids=[item.id for item in duplicates],
         **document_fields,
     )
     if link.patient_id is None:
@@ -1405,6 +1639,8 @@ def review_intake_submission(
         link = db.get(PatientIntakeLink, submission.intake_link_id)
         target_id = submission.created_patient_id or link.patient_id
         patient = db.get(Patient, target_id) if target_id else None
+        if patient and patient.lifecycle_status == PatientStatus.ARCHIVED:
+            raise HTTPException(409, "该档案已归档，不能审核新的普通补录；请先由所属医生恢复保留。")
         if patient is None:
             patient = Patient(
                 patient_code=generate_record_code(db, Patient, Patient.patient_code, "P"),
@@ -1415,11 +1651,20 @@ def review_intake_submission(
             db.flush()
         submission.status = "approved"
         submission.created_patient_id = patient.id
-    submission.reviewed_by_doctor_id = current_user.id
+    submission.reviewed_by_id = current_user.id
     submission.reviewed_at = utc_for_sqlite(datetime.now(UTC))
     submission.review_note = request.review_note
     if submission.status == "approved":
         append_intake_profile(db, submission, patient, current_user)
+        if submission.duplicate_acknowledged:
+            db.add(
+                PatientEvent(
+                    patient_id=patient.id,
+                    actor_id=current_user.id,
+                    action="duplicate_keep",
+                    details={"candidate_ids": submission.duplicate_candidate_ids},
+                )
+            )
     db.commit()
     db.refresh(submission)
     return intake_submission_response(submission, db)
@@ -1439,6 +1684,8 @@ def submit_patient_document(
     patient = accessible_patient_or_404(db, patient_id, current_user)
     if patient.patient_user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Patient was not found in the allowed data scope.")
+    if patient.lifecycle_status == PatientStatus.ARCHIVED:
+        raise HTTPException(409, "该档案已归档，不能继续提交普通资料。")
     if not request.consent_given:
         raise HTTPException(status_code=422, detail="当前患者须知的演示同意是提交资料的必要步骤。")
     notice = current_patient_notice(db)
@@ -1550,7 +1797,7 @@ def review_patient_document(
     else:
         document.review_status = "rejected"
         document.doctor_summary = request.doctor_summary or "资料未通过审核，请重新提交清晰完整的虚构或去标识化资料。"
-    document.reviewed_by_doctor_id = current_user.id
+    document.reviewed_by_id = current_user.id
     document.reviewed_at = utc_for_sqlite(datetime.now(UTC))
     db.commit()
     db.refresh(document)

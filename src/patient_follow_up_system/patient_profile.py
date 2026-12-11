@@ -11,7 +11,14 @@ from sqlalchemy.orm import Session
 
 from patient_follow_up_system.auth import get_current_user, require_roles
 from patient_follow_up_system.database import get_db
-from patient_follow_up_system.models import Patient, PatientIntakeSubmission, User, UserRole
+from patient_follow_up_system.models import (
+    Patient,
+    PatientEvent,
+    PatientIntakeSubmission,
+    PatientStatus,
+    User,
+    UserRole,
+)
 from patient_follow_up_system.permissions import require_patient
 from patient_follow_up_system.profile_models import PatientProfileRecord
 from patient_follow_up_system.profile_options import (
@@ -197,6 +204,8 @@ class ProfileRecordRequest(BaseModel):
     basic: BasicProfile
     lifestyle: LifestyleProfile
     status: Literal["draft", "confirmed"] = "draft"
+    base_version: int | None = Field(default=None, ge=0)
+    duplicate_acknowledged: bool = False
 
     @model_validator(mode="after")
     def check_record_dates(self):
@@ -288,6 +297,8 @@ def profile_payload(db, patient):
     return {
         "records": [record_response(row) for row in rows],
         "initial": initial,
+        "current_version": rows[0].version if rows else 0,
+        "patient_status": patient.lifecycle_status,
         "options": {
             "ethnicities": ETHNICITIES,
             "diet": DIET_OPTIONS,
@@ -310,6 +321,68 @@ def latest_profile_record(db, patient_id, exclude_intake_id=None):
     return db.scalar(query.order_by(PatientProfileRecord.version.desc()).limit(1))
 
 
+def sync_patient_account_name(db, patient):
+    if patient.patient_user_id is None:
+        return
+    account = db.get(User, patient.patient_user_id)
+    if account and account.role == UserRole.PATIENT:
+        account.display_name = patient.display_name
+
+
+def find_duplicate_patients(
+    db,
+    *,
+    responsible_doctor_id,
+    display_name,
+    date_of_birth,
+    phone,
+    exclude_patient_id=None,
+):
+    name = (display_name or "").strip()
+    birth = (date_of_birth or "").strip()
+    mobile = (phone or "").strip()
+    if not name or not birth or not mobile:
+        return []
+    query = select(Patient).where(
+        Patient.responsible_doctor_id == responsible_doctor_id,
+        Patient.lifecycle_status != PatientStatus.ARCHIVED,
+    )
+    if exclude_patient_id is not None:
+        query = query.where(Patient.id != exclude_patient_id)
+    matches = []
+    for candidate in db.scalars(query):
+        if candidate.display_name.strip().casefold() != name.casefold():
+            continue
+        record = latest_profile_record(db, candidate.id)
+        if not record:
+            continue
+        basic = record.basic
+        if (
+            (basic.get("date_of_birth") or "").strip() == birth
+            and (basic.get("phone") or "").strip() == mobile
+            and (basic.get("display_name") or "").strip().casefold() == name.casefold()
+        ):
+            matches.append(candidate)
+    return matches
+
+
+def duplicate_error(candidates, public=False):
+    detail = {
+        "code": "possible_duplicate",
+        "message": "发现姓名、出生日期和手机号均相同的疑似重复档案，请核对；确认不是同一人后可明确保留。",
+    }
+    if not public:
+        detail["candidates"] = [
+            {
+                "id": patient.id,
+                "patient_code": patient.patient_code,
+                "display_name": patient.display_name,
+            }
+            for patient in candidates
+        ]
+    return HTTPException(409, detail)
+
+
 def intake_profile_changes(submission, basic):
     labels = {
         "display_name": "姓名",
@@ -329,6 +402,9 @@ def intake_profile_changes(submission, basic):
 def append_intake_profile(db, submission, patient, reviewer):
     latest = latest_profile_record(db, patient.id)
     if latest and not intake_profile_changes(submission, latest.basic):
+        patient.display_name = submission.display_name
+        patient.lifecycle_status = PatientStatus.ACTIVE
+        sync_patient_account_name(db, patient)
         return None
     created_at = submission.created_at
     if created_at.tzinfo is None:
@@ -352,6 +428,8 @@ def append_intake_profile(db, submission, patient, reviewer):
         created_at=submission.created_at,
     )
     patient.display_name = submission.display_name
+    patient.lifecycle_status = PatientStatus.ACTIVE
+    sync_patient_account_name(db, patient)
     db.add(row)
     return row
 
@@ -386,6 +464,34 @@ def save_profile_record(
     version = db.scalar(
         select(func.max(PatientProfileRecord.version)).where(PatientProfileRecord.patient_id == patient_id)
     ) or 0
+    if request.base_version is not None and request.base_version != version:
+        raise HTTPException(
+            409,
+            {
+                "code": "version_conflict",
+                "message": "档案已有新版本，请刷新后核对再保存。",
+                "current_version": version,
+            },
+        )
+    duplicates = find_duplicate_patients(
+        db,
+        responsible_doctor_id=patient.responsible_doctor_id,
+        display_name=request.basic.display_name,
+        date_of_birth=request.basic.date_of_birth,
+        phone=request.basic.phone,
+        exclude_patient_id=patient.id,
+    )
+    if duplicates and not request.duplicate_acknowledged:
+        raise duplicate_error(duplicates)
+    if duplicates:
+        db.add(
+            PatientEvent(
+                patient_id=patient.id,
+                actor_id=user.id,
+                action="duplicate_keep",
+                details={"candidate_ids": [item.id for item in duplicates]},
+            )
+        )
     confirmed = request.status == "confirmed"
     row = PatientProfileRecord(
         patient_id=patient_id,
@@ -400,6 +506,9 @@ def save_profile_record(
         confirmed_at=datetime.now(UTC) if confirmed else None,
     )
     patient.display_name = request.basic.display_name
+    if confirmed:
+        patient.lifecycle_status = PatientStatus.ACTIVE
+    sync_patient_account_name(db, patient)
     db.add(row)
     db.commit()
     db.refresh(row)

@@ -1,17 +1,24 @@
 """Doctors manage their own students and current permission settings."""
 
 from datetime import UTC, datetime
-import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from patient_follow_up_system.accounts import AccountCreate, AccountStatus, account_info
-from patient_follow_up_system.auth import hash_password, require_roles
+from patient_follow_up_system.account_service import (
+    create_user_account,
+    update_user_password,
+)
+from patient_follow_up_system.accounts import (
+    AccountCreate,
+    AccountStatus,
+    PasswordReset,
+    account_info,
+)
+from patient_follow_up_system.auth import require_roles
 from patient_follow_up_system.database import get_db
 from patient_follow_up_system.models import AccountEvent, PatientGrant, User, UserRole
 from patient_follow_up_system.web_pages import page_response
@@ -126,32 +133,18 @@ def students(db: DB, doctor: Doctor):
     ]
 
 
-def generated_student_username(db):
-    while True:
-        username = "stu_" + secrets.token_hex(8)
-        if db.scalar(select(User.id).where(User.username == username)) is None:
-            return username
-
-
 @router.post("/doctor/students", status_code=201)
 def create_student(request: StudentCreate, db: DB, doctor: Doctor):
-    username = request.username or generated_student_username(db)
-    user = User(
-        **request.model_dump(exclude={"password", "username"}),
-        username=username,
-        password_hash=hash_password(request.password),
+    user = create_user_account(
+        db,
+        actor=doctor,
+        display_name=request.display_name,
+        password=request.password,
         role=UserRole.STUDENT,
         mentor_doctor_id=doctor.id,
-        is_active=True,
+        username=request.username,
     )
-    db.add(user)
-    try:
-        db.flush()
-        db.add(AccountEvent(actor_id=doctor.id, target_id=user.id, action="create"))
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "用户名已存在，请使用其他用户名。") from exc
+    db.commit()
     return account_info(user)
 
 
@@ -168,6 +161,18 @@ def student_status(student_id: int, request: AccountStatus, db: DB, doctor: Doct
             )
         )
         db.commit()
+    return account_info(student)
+
+
+@router.post("/doctor/students/{student_id}/password")
+def reset_student_password(
+    student_id: int, request: PasswordReset, db: DB, doctor: Doctor
+):
+    student = own_student(db, doctor, student_id)
+    update_user_password(
+        db, actor=doctor, target=student, password=request.password, action="password_reset"
+    )
+    db.commit()
     return account_info(student)
 
 

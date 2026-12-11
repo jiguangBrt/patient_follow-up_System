@@ -154,6 +154,7 @@
         basic:{display_name:name.input.value.trim(),sex:sex.input.value,date_of_birth:birth.input.value.trim(),phone:phone.input.value.trim(),height_cm:nullableNumber(height.input),weight_jin:nullableNumber(weight.input),ethnicity:ethnicity.input.value,province_code:nullable(province.input),city_code:nullable(city.input),district_code:nullable(district.input),address_detail:nullable(address.input),occupation:nullable(occupation.input),education:nullable(education.input)},
         lifestyle:{smoking:smoking.input.value,cigarettes_per_day:nullableNumber(cigarettes.input),smoking_years:nullableNumber(smokingYears.input),quit_smoking_month:nullable(quitSmoking.input),drinking:drinking.input.value,drinking_frequency:nullable(frequency.input),alcohol_amount:nullable(alcohol.input),drinking_years:nullableNumber(drinkingYears.input),quit_drinking_month:nullable(quitDrinking.input),diet:dietInputs.filter(input=>input.checked).map(input=>input.value),diet_other:nullable(dietOther.input),sleep_quality:sleepQuality.input.value,sleep_hours:nullableNumber(sleepHours.input),sleep_start:nullable(sleepStart.input),sleep_end:nullable(sleepEnd.input)},
         status:statusField.input.value,
+        base_version:data.current_version??0,
       };
     }
     history.onchange=()=>fill(records.find(record=>String(record.id)===history.value)||data.initial);
@@ -164,8 +165,14 @@
     form.onsubmit=async event=>{
       event.preventDefault();if(!canSave||save.disabled)return;if(form.reportValidity&&!form.reportValidity())return;
       save.disabled=true;
-      try{await api(`/patients/${patientId}/profile-records`,{method:"POST",body:JSON.stringify(read())});await onSaved();}
-      catch(error){save.disabled=false;onError(error);}
+      try {
+        await api(`/patients/${patientId}/profile-records`,{method:"POST",body:JSON.stringify(read())});await onSaved();
+      } catch(error) {
+        if(error.status===409&&error.detail?.code==="possible_duplicate"&&window.confirm(`${error.message}\n确认这是不同患者并保留独立档案？`)){
+          try{await api(`/patients/${patientId}/profile-records`,{method:"POST",body:JSON.stringify({...read(),duplicate_acknowledged:true})});await onSaved();return;}catch(retryError){onError(retryError);}
+        }else onError(error);
+        save.disabled=false;
+      }
     };
     fill(current);
     return root;

@@ -11,6 +11,7 @@ from patient_follow_up_system.models import (
     PatientGrant,
     PatientIntakeLink,
     PatientIntakeSubmission,
+    PatientStatus,
     User,
     UserRole,
 )
@@ -57,6 +58,8 @@ def require_patient(
     )
     if patient is None:
         raise HTTPException(404, "患者不存在或没有相应操作权限，授权可能已到期或撤销。")
+    if operation != "view" and patient.lifecycle_status == PatientStatus.ARCHIVED:
+        raise HTTPException(409, "该档案已归档，不能继续普通编辑；可由所属医生恢复保留。")
     return patient
 
 

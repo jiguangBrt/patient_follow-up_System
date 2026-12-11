@@ -19,7 +19,7 @@
     tab.onclick = () => chooseRole(tab.dataset.role);
     tab.onkeydown = event => { const tabs = [...document.querySelectorAll("[role='tab']")]; const index = tabs.indexOf(tab); const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0; if (!offset && event.key !== "Home" && event.key !== "End") return; event.preventDefault(); const target = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length-1 : (index + offset + tabs.length) % tabs.length]; chooseRole(target.dataset.role); target.focus(); };
   });
-  $("togglePassword").onclick = () => { const visible = $("password").type === "password"; $("password").type = visible ? "text" : "password"; $("togglePassword").setAttribute("aria-label", visible ? "隐藏密码" : "显示密码"); $("togglePassword").setAttribute("aria-pressed", String(visible)); };
+  AppPassword.bind($("password"), $("togglePassword"));
   $("loginForm").onsubmit = async event => {
     event.preventDefault(); if (busy) return;
     busy = true; const role = selectedRole;
